@@ -1,0 +1,126 @@
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: rest_queue_postgres
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-rest_queue}
+    ports:
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - rest_queue_network
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: rest_queue_rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBIT_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBIT_PASSWORD:-guest}
+      RABBITMQ_DEFAULT_VHOST: ${RABBIT_VHOST:-/}
+    ports:
+      - "${RABBIT_PORT:-5672}:5672"
+      - "15672:15672"  # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - rest_queue_network
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rest_queue_api
+    command: >
+      sh -c "
+        export PATH=/app/.venv/bin:$PATH &&
+        export PYTHONPATH=/app:$PYTHONPATH &&
+        echo 'Database is ready (healthcheck passed)' &&
+        sleep 2 &&
+        echo 'Running migrations...' &&
+        alembic upgrade head &&
+        echo 'Starting API server...' &&
+        uvicorn main:app --host 0.0.0.0 --port 8000
+      "
+    environment:
+      DB_NAME: ${DB_NAME:-rest_queue}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      RABBIT_HOST: rabbitmq
+      RABBIT_PORT: 5672
+      RABBIT_USER: ${RABBIT_USER:-guest}
+      RABBIT_PASSWORD: ${RABBIT_PASSWORD:-guest}
+      RABBIT_VHOST: ${RABBIT_VHOST:-/}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - .:/app
+      - /app/.venv
+    networks:
+      - rest_queue_network
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rest_queue_worker
+    command: >
+      sh -c "
+        export PATH=/app/.venv/bin:$PATH &&
+        export PYTHONPATH=/app:$PYTHONPATH &&
+        echo 'Database and RabbitMQ are ready (healthcheck passed)' &&
+        sleep 3 &&
+        echo 'Starting worker...' &&
+        cd /app && python src/core/queue/worker.py
+      "
+    environment:
+      DB_NAME: ${DB_NAME:-rest_queue}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      RABBIT_HOST: rabbitmq
+      RABBIT_PORT: 5672
+      RABBIT_USER: ${RABBIT_USER:-guest}
+      RABBIT_PASSWORD: ${RABBIT_PASSWORD:-guest}
+      RABBIT_VHOST: ${RABBIT_VHOST:-/}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - .:/app
+      - /app/.venv
+    networks:
+      - rest_queue_network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+
+networks:
+  rest_queue_network:
+    driver: bridge
