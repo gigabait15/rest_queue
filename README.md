@@ -141,7 +141,7 @@ rest_queue/
 
 1. **Клонируйте репозиторий** (если используете Git):
    ```bash
-   git clone <repository-url>
+   git clone https://github.com/gigabait15/rest_queue.git
    cd rest_queue
    ```
 
